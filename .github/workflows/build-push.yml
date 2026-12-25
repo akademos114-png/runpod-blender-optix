@@ -1,0 +1,88 @@
+name: Build and Push Blender OptiX RunPod Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - "start.sh"
+      - ".github/workflows/build-push.yml"
+  workflow_dispatch:
+    inputs:
+      blender_version:
+        description: "Official Blender Linux x64 version (e.g. 5.3.1)"
+        required: true
+        default: "5.3.1"
+        type: string
+      runpodctl_version:
+        description: "runpodctl GitHub release tag (e.g. v3.2.0)"
+        required: true
+        default: "v3.2.0"
+        type: string
+
+env:
+  REGISTRY: ghcr.io
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute Blender version metadata
+        id: ver
+        shell: bash
+        run: |
+          VER="${{ inputs.blender_version || '5.3.1' }}"
+          MAJOR="$(echo "$VER" | cut -d. -f1,2)"
+          RPVER="${{ inputs.runpodctl_version || 'v3.2.0' }}"
+          IMAGE_NAME="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "major=${MAJOR}" >> "$GITHUB_OUTPUT"
+          echo "runpodctl=${RPVER}" >> "$GITHUB_OUTPUT"
+          echo "image=${{ env.REGISTRY }}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            BLENDER_VERSION=${{ steps.ver.outputs.version }}
+            BLENDER_MAJOR=${{ steps.ver.outputs.major }}
+            RUNPODCTL_VERSION=${{ steps.ver.outputs.runpodctl }}
+          tags: |
+            ${{ steps.ver.outputs.image }}:${{ steps.ver.outputs.version }}
+            ${{ steps.ver.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Lean headless Blender ${{ steps.ver.outputs.version }} + CUDA/OptiX + RunPod SSH render image
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Print ready-to-use RunPod image tag
+        run: |
+          echo "### Image Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tag: \`${{ steps.ver.outputs.image }}:${{ steps.ver.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Latest: \`${{ steps.ver.outputs.image }}:latest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Remember (one-time): set this GHCR package visibility to **Public** so RunPod pods can pull it without registry credentials, then run on hostman:" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`fish" >> "$GITHUB_STEP_SUMMARY"
+          echo "~/.local/bin/runpod-render set-image ${{ steps.ver.outputs.image }}:${{ steps.ver.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
